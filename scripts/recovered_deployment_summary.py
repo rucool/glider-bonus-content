@@ -20,8 +20,9 @@ Each run:
   python recovered_deployment_summary.py DEPLOYMENT [options]
 
   DEPLOYMENT       deployment name, e.g. ru43-20261111T1711
-  -o DIR           folder for the PDF and .docx, created if needed [default: glider_deployment_summary, in the
-                   folder you run it from]
+  -o DIR           folder for the PDF and .docx, which go in a subfolder per project (the project name with
+                   spaces etc. as _, e.g. NYSERDA_GLIDE); both created if needed [default:
+                   glider_deployment_summary, in the folder you run it from]
   --no-docx        PDF only, no Word version
   --pis "A, B"     PI names to show when the dataset metadata lists none (no Principal Investigator role)
   --no-whales      leave out the whale detection map
@@ -29,7 +30,7 @@ Each run:
 
 Examples:
   python recovered_deployment_summary.py sbu01-20261105T1718
-      -> glider_deployment_summary/sbu01-20261105T1718_summary.pdf and _summary.docx
+      -> glider_deployment_summary/NYDEC/sbu01-20261105T1718_summary.pdf and _summary.docx
   python recovered_deployment_summary.py maracoos_02-20240124T1445 -o /PATH/TO/glider_deployment_summary
 
 Takes about 1-3 minutes (ERDDAP draws each plot). The deployment should have a profile-sci-rt or -delayed dataset on
@@ -551,10 +552,14 @@ def make_docx(path, header, panels, whale_png, img_dir):
     doc.save(path)
 
 
+def project_folder(project):
+    """Folder name for a project: letters, digits, '.', '-' and '_' kept, anything else (e.g. spaces) -> '_'."""
+    return re.sub(r'[^A-Za-z0-9._-]+', '_', project).strip('_') or 'unknown_project'
+
+
 def main(args):
     logging.basicConfig(format='%(asctime)s:%(levelname)s:%(message)s', level=getattr(logging, args.loglevel.upper()))
     dep = args.deployment
-    os.makedirs(args.outputdir, exist_ok=True)
 
     api = api_info(dep)
     dataset_id, info = find_dataset(dep)
@@ -575,9 +580,10 @@ def main(args):
     else:
         days = '-'
     km = f', {api["distance_flown_km"]:.0f} km' if api.get('distance_flown_km') else ''
+    project = api.get('project_name') or attr(info, 'NC_GLOBAL', 'project') or ''
     # order matters: the first four go in the left header column, the next two (long) in the right one
     header = [('Deployment', [(dep, f'{RUTGERS}/tabledap/{dataset_id}.html')]),
-              ('Project', [(api.get('project_name') or attr(info, 'NC_GLOBAL', 'project') or '-', None)]),
+              ('Project', [(project or '-', None)]),
               ('Length', [(days + km, None)]),
               ('Sensors', [(', '.join(sens) or '-', None)]),
               ('PIs/Project Managers', [(args.pis or pis(info), None)]),
@@ -595,7 +601,10 @@ def main(args):
         whale = (track(dataset_id), det)
 
     # the ERDDAP images are only needed to build the page - downloaded to a temporary folder, removed afterwards
-    pdf = os.path.join(args.outputdir, f'{dep}_summary.pdf')
+    # one subfolder per project (created if it doesn't exist yet)
+    out_dir = os.path.join(args.outputdir, project_folder(project))
+    os.makedirs(out_dir, exist_ok=True)
+    pdf = os.path.join(out_dir, f'{dep}_summary.pdf')
     docx_path = pdf.replace('.pdf', '.docx')
     with tempfile.TemporaryDirectory() as img_dir:
         panels = erddap_images(dataset_id, info, img_dir)
@@ -616,8 +625,8 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('deployment', help='deployment name, e.g. ru43-20261111T1711')
     p.add_argument('-o', '--outputdir', default='glider_deployment_summary',
-                   help='folder for the PDF and Word versions (<deployment>_summary.pdf / .docx); created if needed. '
-                        'Default: glider_deployment_summary')
+                   help='folder for the PDF and Word versions (<project>/<deployment>_summary.pdf / .docx, one '
+                        'subfolder per project); created if needed. Default: glider_deployment_summary')
     p.add_argument('--no-docx', action='store_true', help='make the PDF only, no Word version')
     p.add_argument('--pis', default=None,
                    help='PI names to show, e.g. "Name One, Name Two" - for when the dataset metadata has no '

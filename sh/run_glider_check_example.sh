@@ -21,9 +21,15 @@ email='email1@domain.edu, email2@domain.com';
 web_dir='';                                    # optional, e.g. /PATH/TO/WEB/DIR - '' = no web copy
 web_url='';                                    # URL web_dir is served at, e.g. https://URL/TO/WEB/DIR
 erddapgraph_dir=/PATH/TO/erddapgraph;          # clone of https://github.com/kerfoot/erddapgraph (deployment summaries)
-box_email='';                                  # optional Box folder upload address (folder settings: "Allow uploads
-                                               # to this folder via email") - each summary's Word file is emailed
-                                               # there; '' = don't. Keep the real address out of git.
+# Box: a Box folder's email upload address (folder settings: "Allow uploads to this folder via email") files an
+# emailed attachment into that one folder - it can't create or pick subfolders. So each project's Box folder is made
+# once by hand, with email uploads on, and its address listed here under the project's folder name (as in
+# glider_deployment_summary/, e.g. NYSERDA_GLIDE). Projects not listed go to box_email (the default folder), and
+# the email says so. '' / empty = no Box upload. Keep the real addresses out of git.
+box_email='';
+declare -A box_project_emails=(
+    # ["NYSERDA_GLIDE"]='folder_address@u.box.com'
+);
 
 # Usage message
 USAGE="
@@ -43,9 +49,10 @@ DESCRIPTION
     CHECK
         dac       daily DAC data-flow check (check_dac_flow.py) [Default]. Deployments
                   recovered since the last run each get a one-page summary
-                  (recovered_deployment_summary.py) in OUT_DIR/glider_deployment_summary/,
-                  also copied to WEB_DIR/glider_deployment_summary/ if there's a web
-                  folder, and listed in the email (with its link).
+                  (recovered_deployment_summary.py), PDF + Word, in
+                  OUT_DIR/glider_deployment_summary/<project>/; the Word file is emailed to
+                  the project's Box folder (box_project_emails / box_email) and listed in
+                  the email. Summaries are not put in WEB_DIR (reports only).
         realtime  realtime old vs new (compare_server_availability.py)
 
     -h
@@ -128,43 +135,45 @@ python ${scripts_dir}/$script $args --html ${name}_report.html --archive-dir rep
 status=$?;
 echo "$(date +"%Y-%m-%d %H:%M:%S"): Finished $check check (exit $status)";
 
-# Recovered deployments (dac check): check_dac_flow.py lists the newly recovered ones in recovered_today.txt; make a
-# one-page summary for each in OUT_DIR/glider_deployment_summary/, copy it to web_dir/glider_deployment_summary/ when
-# there's a web folder, and list it in the email (with its link)
+# Recovered deployments (dac check): check_dac_flow.py lists the newly recovered ones in recovered_today.txt. For
+# each: make the one-page summary (recovered_deployment_summary.py puts the PDF and Word file in
+# glider_deployment_summary/<project>/), email the Word file to that project's Box folder, and list it in the email.
+# The summaries are not put on the web page (that's for the DAC flow and server comparison reports only).
 if [ "$check" == "dac" ] && [ "$status" -eq 0 ] && [ -s recovered_today.txt ]; then
     mkdir -p glider_deployment_summary;
     echo "" >> ${name}_last.txt;
     echo "Deployment summaries:" >> ${name}_last.txt;
     for dep in $(cat recovered_today.txt); do
         echo "$(date +"%Y-%m-%d %H:%M:%S"): Making deployment summary for $dep";
-        pdf=glider_deployment_summary/${dep}_summary.pdf;
         if PYTHONPATH="${erddapgraph_dir}:${PYTHONPATH}" python ${scripts_dir}/recovered_deployment_summary.py \
-               $dep -o glider_deployment_summary >> glider_deployment_summary/summary.log 2>&1; then
-            echo "  made $OUT_DIR/$pdf" >> ${name}_last.txt;
+               $dep -o glider_deployment_summary >> glider_deployment_summary/summary.log 2>&1 \
+           && pdf=$(ls -t glider_deployment_summary/*/${dep}_summary.pdf 2>/dev/null | head -1) && [ -n "$pdf" ]; then
+            project=$(basename "$(dirname "$pdf")");
+            echo "  $dep (project folder $project):" >> ${name}_last.txt;
+            echo "    made $OUT_DIR/$pdf" >> ${name}_last.txt;
+
+            # Word file -> the project's Box folder (or the default one, with a note)
             docx=${pdf%.pdf}.docx;
             if [ -f "$docx" ]; then
-                echo "  Word version (for Box): $OUT_DIR/$docx" >> ${name}_last.txt;
-                if [ -n "$box_email" ]; then      # Box files an emailed attachment into the folder
-                    echo "Recovered deployment summary for $dep, from the daily glider DAC check." > box_body.txt;
-                    if sh ${sh_dir}/mail_report.sh "$dep deployment summary" "$box_email" box_body.txt $docx; then
-                        echo "  emailed $(basename $docx) to the Box folder" >> ${name}_last.txt;
+                echo "    Word version: $OUT_DIR/$docx" >> ${name}_last.txt;
+                box_to="${box_project_emails[$project]:-$box_email}";
+                if [ -n "$box_to" ]; then
+                    echo "Recovered deployment summary for $dep ($project), from the daily glider DAC check." > box_body.txt;
+                    if sh ${sh_dir}/mail_report.sh "$dep deployment summary" "$box_to" box_body.txt "$docx"; then
+                        if [ -n "${box_project_emails[$project]}" ]; then
+                            echo "    emailed $(basename "$docx") to the $project Box folder" >> ${name}_last.txt;
+                        else
+                            echo "    emailed $(basename "$docx") to the DEFAULT Box folder - no Box folder set up for" \
+                                 "project $project yet (make it in Box, turn on email uploads, add its address to" \
+                                 "box_project_emails in run_glider_check.sh)" >> ${name}_last.txt;
+                        fi
                     else
-                        echo "  (could not email $(basename $docx) to the Box folder)" >> ${name}_last.txt;
+                        echo "    (could not email $(basename "$docx") to Box)" >> ${name}_last.txt;
                     fi
                 fi
             fi
-            if [ -n "$web_dir" ]; then
-                if mkdir -p "$web_dir/glider_deployment_summary" && chmod a+rx "$web_dir/glider_deployment_summary" \
-                       && cp $pdf "$web_dir/glider_deployment_summary/" && chmod a+r "$web_dir/$pdf"; then
-                    echo "  view: $web_url/$pdf" >> ${name}_last.txt;
-                    echo "$(date +"%Y-%m-%d %H:%M:%S"): Copied $pdf to $web_dir/glider_deployment_summary";
-                else
-                    echo "  (could not copy it to the web folder $web_dir/glider_deployment_summary)" >> ${name}_last.txt;
-                    echo "$(date +"%Y-%m-%d %H:%M:%S"): Could not copy $pdf to $web_dir" >&2;
-                fi
-            fi
         else
-            echo "  FAILED for $dep - see $OUT_DIR/glider_deployment_summary/summary.log" >> ${name}_last.txt;
+            echo "  $dep: FAILED - see $OUT_DIR/glider_deployment_summary/summary.log" >> ${name}_last.txt;
         fi
     done
 fi
