@@ -483,8 +483,8 @@ def main():
 
     try:
         deps = fetch_active()
-    except Exception as ex:
-        print(f'Could not read the active-deployment list ({csa.ACTIVE_API}): {type(ex).__name__}: {ex}')
+    except Exception:
+        print(f'RUCOOL deployments API was down at the time of this run ({now:%Y-%m-%d %H:%M} UTC) - no check done')
         return 1
     if args.gliders:
         deps = [d for d in deps if pd.Series([d['deployment']]).str.match(f'({args.gliders})').iloc[0]]
@@ -502,14 +502,14 @@ def main():
     # One request each. If a server can't be read its column is blank and nothing is saved to the history (the
     # deployments would otherwise look missing there).
     read_ok = True
-    for key, server, patterns in (('rutgers_latest', RUTGERS, RUTGERS_IDS), ('dac_latest', DAC, ['{}'])):
+    for key, server, patterns, label in (('rutgers_latest', RUTGERS, RUTGERS_IDS, 'Rutgers ERDDAP'),
+                                         ('dac_latest', DAC, ['{}'], 'IOOS Glider DAC')):
         try:
             found = latest_times(server, patterns, names)
-        except Exception as ex:
+        except Exception:
             read_ok = False
             found = {}
-            meta['alerts'].append(f'could not read {server}: {type(ex).__name__}: {ex} - its column is blank, nothing is '
-                                  'flagged as missing there, and this run is not saved to the history')
+            meta['alerts'].append(f'{label} was down at the time of this run ({now:%Y-%m-%d %H:%M} UTC)')
         for d in deps:
             d[key] = found.get(d['deployment'], pd.NaT)
     for d in deps:
@@ -539,6 +539,10 @@ def main():
     elif read_ok:
         meta['alerts'].append('not added to the history (manual run) - lag tracking uses the daily runs only')
     hist = pd.concat([hist, this_run], ignore_index=True) if len(hist) else this_run
+    # Times as UTC: a column that is all blank this run (a server couldn't be read) would otherwise mix with the
+    # history's UTC times as plain objects, and the lag arithmetic in track() fails
+    for c in ('run', 'last_call_in', 'rutgers_latest', 'dac_latest'):
+        hist[c] = pd.to_datetime(hist[c], utc=True, errors='coerce')
     for d in deps:
         track(d, hist, args)
 
