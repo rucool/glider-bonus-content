@@ -49,10 +49,10 @@ DESCRIPTION
     CHECK
         dac       daily DAC data-flow check (check_dac_flow.py) [Default]. Deployments
                   recovered since the last run each get a one-page summary
-                  (recovered_deployment_summary.py), PDF + Word, in
-                  OUT_DIR/glider_deployment_summary/<project>/; the Word file is emailed to
-                  the project's Box folder (box_project_emails / box_email) and listed in
-                  the email. Summaries are not put in WEB_DIR (reports only).
+                  (recovered_deployment_summary.py), a Word file in
+                  OUT_DIR/glider_deployment_summary/<project>/, emailed to the project's
+                  Box folder (box_project_emails / box_email) and listed in the email.
+                  Summaries are not put in WEB_DIR (reports only).
         realtime  realtime old vs new (compare_server_availability.py)
 
     -h
@@ -136,8 +136,8 @@ status=$?;
 echo "$(date +"%Y-%m-%d %H:%M:%S"): Finished $check check (exit $status)";
 
 # Recovered deployments (dac check): check_dac_flow.py lists the newly recovered ones in recovered_today.txt. For
-# each: make the one-page summary (recovered_deployment_summary.py puts the PDF and Word file in
-# glider_deployment_summary/<project>/), email the Word file to that project's Box folder, and list it in the email.
+# each: make the one-page Word summary (recovered_deployment_summary.py puts it in
+# glider_deployment_summary/<project>/), email it to that project's Box folder, and list it in the email.
 # The summaries are not put on the web page (that's for the DAC flow and server comparison reports only).
 if [ "$check" == "dac" ] && [ "$status" -eq 0 ] && [ -s recovered_today.txt ]; then
     mkdir -p glider_deployment_summary;
@@ -147,15 +147,13 @@ if [ "$check" == "dac" ] && [ "$status" -eq 0 ] && [ -s recovered_today.txt ]; t
         echo "$(date +"%Y-%m-%d %H:%M:%S"): Making deployment summary for $dep";
         if PYTHONPATH="${erddapgraph_dir}:${PYTHONPATH}" python ${scripts_dir}/recovered_deployment_summary.py \
                $dep -o glider_deployment_summary >> glider_deployment_summary/summary.log 2>&1 \
-           && pdf=$(ls -t glider_deployment_summary/*/${dep}_summary.pdf 2>/dev/null | head -1) && [ -n "$pdf" ]; then
-            project=$(basename "$(dirname "$pdf")");
+           && docx=$(ls -t glider_deployment_summary/*/${dep}_summary.docx 2>/dev/null | head -1) && [ -n "$docx" ]; then
+            project=$(basename "$(dirname "$docx")");
             echo "  $dep (project folder $project):" >> ${name}_last.txt;
-            echo "    made $OUT_DIR/$pdf" >> ${name}_last.txt;
+            echo "    made $OUT_DIR/$docx" >> ${name}_last.txt;
 
             # Word file -> the project's Box folder (or the default one, with a note)
-            docx=${pdf%.pdf}.docx;
             if [ -f "$docx" ]; then
-                echo "    Word version: $OUT_DIR/$docx" >> ${name}_last.txt;
                 box_to="${box_project_emails[$project]:-$box_email}";
                 if [ -n "$box_to" ]; then
                     echo "Recovered deployment summary for $dep ($project), from the daily glider DAC check." > box_body.txt;

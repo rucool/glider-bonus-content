@@ -1,10 +1,13 @@
 #!/usr/bin/env python
 r"""
 Author: jengdahl 11/16/2026
-One-page summary for a recovered glider deployment, as a PDF and a Word (.docx) version: header (project, PIs,
-where the data went, length, sensors), a track map, a depth-time section for each sensor variable, and the
-Robots4Whales (WHOI DCS) analyst-reviewed whale detections on one map when the glider carried a passive acoustic
-monitor.
+One-page Word (.docx) summary for a recovered glider deployment: header (project, PIs, where the data went, length,
+sensors), a track map, a depth-time section for each sensor variable, the daily DAC flow checks over the deployment
+(Rutgers and DAC behind the glider's call-in, time since the call-in), the Robots4Whales (WHOI DCS) analyst-reviewed
+whale detections on one map when the glider carried a passive acoustic monitor, and a Deployment Notes box that
+starts with: the days the DAC flow checks were over 12 h (24 h counted separately), gaps over 12 h between science
+profiles, and the plotted variables' ranges - then room for typed notes. 12 h / 24 h are the watch / investigate
+thresholds of the daily DAC flow check.
 
 How to run
 ----------
@@ -12,7 +15,7 @@ Setup (once):
   1. Clone erddapgraph (not pip/conda installable):
        git clone https://github.com/kerfoot/erddapgraph.git /PATH/TO/erddapgraph
   2. A conda environment with: pandas, requests, pyyaml, matplotlib, cartopy, erddapy, python-dateutil,
-     python-docx (for the Word version; without it only the PDF is made)
+     python-docx
 
 Each run:
   conda activate <your environment>
@@ -20,17 +23,16 @@ Each run:
   python recovered_deployment_summary.py DEPLOYMENT [options]
 
   DEPLOYMENT       deployment name, e.g. ru43-20261111T1711
-  -o DIR           folder for the PDF and .docx, which go in a subfolder per project (the project name with
+  -o DIR           folder for the .docx, which goes in a subfolder per project (the project name with
                    spaces etc. as _, e.g. NYSERDA_GLIDE); both created if needed [default:
                    glider_deployment_summary, in the folder you run it from]
-  --no-docx        PDF only, no Word version
   --pis "A, B"     PI names to show when the dataset metadata lists none (no Principal Investigator role)
   --no-whales      leave out the whale detection map
   -l LEVEL         log level: debug, info (default), warning, error
 
 Examples:
   python recovered_deployment_summary.py sbu01-20261105T1718
-      -> glider_deployment_summary/NYDEC/sbu01-20261105T1718_summary.pdf and _summary.docx
+      -> glider_deployment_summary/NYDEC/sbu01-20261105T1718_summary.docx
   python recovered_deployment_summary.py maracoos_02-20240124T1445 -o /PATH/TO/glider_deployment_summary
 
 Takes about 1-3 minutes (ERDDAP draws each plot). The deployment should have a profile-sci-rt or -delayed dataset on
@@ -38,8 +40,10 @@ the Rutgers ERDDAP; one that is still active works too (length then shows "so fa
 
 Sources:
   - RUCOOL deployments API: project, start/end, distance flown
+  - the daily DAC flow check's history (dac_flow_history.csv, written by check_dac_flow.py; --dac-history)
   - Rutgers ERDDAP (profile-sci-rt, or -delayed once rt is gone): PIs (contributor_role = Principal Investigator),
-    sensors (instrument_* variables); the sections are made like the RUCOOL deployment page's (color limits =
+    sensors (instrument_* variables), science profile times (profile_time), variable ranges (actual_range, as
+    ERDDAP has it, so bad defaults show); the sections are made like the RUCOOL deployment page's (color limits =
     erddapgraph's erddap_plot_vars.yml min/max, else the variable's actual_range); the map and section images are
     ERDDAP Make A Graph PNGs made with erddapgraph (https://github.com/kerfoot/erddapgraph - clone it and put it on
     PYTHONPATH), colormaps from its config/erddap_plot_vars.yml
@@ -83,6 +87,14 @@ SECTION_VARS = [('temperature', 'Temperature'), ('salinity', 'Salinity'),
                 ('nitrate_concentration', 'Nitrate'), ('downwelling_par_irradiance', 'PAR')]
 SPECIES = {'Right whale': '#d62728', 'Humpback whale': '#1f77b4', 'Fin whale': '#2ca02c', 'Sei whale': '#ff7f0e'}
 TIMEOUT = 120
+# The daily DAC flow check's history (written by check_dac_flow.py next to itself, i.e. this scripts folder) and its
+# thresholds: over 12 h = watch, over 24 h = investigate
+DAC_HISTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dac_flow_history.csv')
+WATCH_H, INVESTIGATE_H = 12, 24
+MAX_LISTED = 5           # longest gaps listed in the notes; the rest are counted
+# ERDDAP units as written in the notes (anything not listed is shown as ERDDAP has it)
+UNITS = {'degrees_C': '°C', 'Celsius': '°C', '1': '', 'PSU': '', 'micromoles L-1': 'µmol/L', 'umol L-1': 'µmol/L',
+         'ug L-1': 'µg/L', 'mg m-3': 'mg/m³', 'umol m-2 s-1': 'µmol/m²/s'}
 
 
 def get(url, **kw):
@@ -290,6 +302,135 @@ def track(dataset_id):
     return pd.read_csv(io.StringIO(r.text), skiprows=[1])
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Deployment notes: daily DAC flow checks, science data gaps, variable ranges
+# ---------------------------------------------------------------------------------------------------------------------
+
+def dac_flow_history(deployment, path, end=None):
+    """(this deployment's daily DAC flow checks, first run in the whole history). Each check (one row per daily run)
+    with the hours Rutgers and the DAC were behind the glider's last call-in, and the hours since that call-in.
+    Checks after the deployment's end (recovery) are left out: until the end date is entered the deployment stays
+    active, and those checks only see the recovered glider not calling in."""
+    if not os.path.exists(path):
+        return pd.DataFrame(), None
+    h = pd.read_csv(path)
+    for c in ('run', 'last_call_in', 'rutgers_latest', 'dac_latest'):
+        h[c] = pd.to_datetime(h[c], utc=True, errors='coerce')
+    first = h['run'].min()
+    d = h[h['deployment'] == deployment].sort_values('run').copy()
+    if end is not None:
+        d = d[d['run'] <= end]
+    d['rutgers_h'] = (d['last_call_in'] - d['rutgers_latest']).dt.total_seconds() / 3600
+    d['dac_h'] = (d['last_call_in'] - d['dac_latest']).dt.total_seconds() / 3600
+    d['since_h'] = (d['run'] - d['last_call_in']).dt.total_seconds() / 3600
+    return d.reset_index(drop=True), first
+
+
+def profile_times(dataset_id):
+    """Time of every science profile in the dataset (UTC), sorted."""
+    r = get(f'{RUTGERS}/tabledap/{dataset_id}.csv?profile_time&profile_time!=NaN&distinct()')
+    r.raise_for_status()
+    t = pd.read_csv(io.StringIO(r.text), skiprows=[1])['profile_time']
+    return pd.to_datetime(t, utc=True).sort_values().reset_index(drop=True)
+
+
+def gaps(times, min_h):
+    """Stretches between consecutive times longer than min_h: DataFrame(start, end, hours)."""
+    df = pd.DataFrame({'start': times.iloc[:-1].reset_index(drop=True), 'end': times.iloc[1:].reset_index(drop=True)})
+    df['hours'] = (df['end'] - df['start']).dt.total_seconds() / 3600
+    return df[df['hours'] > min_h].reset_index(drop=True)
+
+
+def _dur(h):
+    return f'{h / 24:.1f} days' if h >= 48 else f'{h:.1f} h'
+
+
+def _span(start, end):
+    return f'{start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}'
+
+
+DAC_SERIES = [('rutgers_h', 'RU ERDDAP behind call-in', '#1f77b4'), ('dac_h', 'DAC behind call-in', '#2ca02c'),
+              ('since_h', 'since last call-in', '#7f7f7f')]
+
+
+def dac_flow_plot(hist, png):
+    """The daily DAC flow checks over the deployment: hours Rutgers and the DAC were behind the glider's call-in,
+    and hours since the call-in, with the 12 h (watch) and 24 h (investigate) lines."""
+    import matplotlib.dates as mdates
+    fig, ax = plt.subplots(figsize=(4.5, 5), constrained_layout=True)
+    for col, label, color in DAC_SERIES:
+        ax.plot(hist['run'], hist[col].clip(lower=0), '.-', color=color, markersize=5, linewidth=1, label=label)
+    ax.axhline(WATCH_H, color='#e69500', linewidth=1.2, linestyle='--', label=f'{WATCH_H} h (watch)')
+    ax.axhline(INVESTIGATE_H, color='#d62728', linewidth=1.2, linestyle='--', label=f'{INVESTIGATE_H} h (investigate)')
+    top = hist[[c for c, _, _ in DAC_SERIES]].max().max()
+    ax.set_ylim(0, max(INVESTIGATE_H * 1.3, float(top if pd.notna(top) else 0) * 1.1))
+    ax.set_ylabel('Hours (daily check)')
+    ax.legend(loc='upper left', fontsize=7, frameon=False)
+    ax.grid(linewidth=0.3)
+    ax.xaxis.set_major_locator(mdates.AutoDateLocator(maxticks=6))
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(ax.xaxis.get_major_locator()))
+    fig.savefig(png, dpi=160)
+    plt.close(fig)
+
+
+def variable_ranges(info, panel_titles):
+    """[(title, 'min to max units')] for the plotted variables, from each variable's ERDDAP actual_range."""
+    out = []
+    for var, title in SECTION_VARS:
+        if title not in panel_titles:
+            continue
+        rng = attr(info, var, 'actual_range')
+        if not rng:
+            out.append((title, 'no actual_range in the metadata'))
+            continue
+        lo, hi = (float(x) for x in rng.split(','))
+        units = UNITS.get(attr(info, var, 'units') or '', attr(info, var, 'units') or '')
+        out.append((title, f'{lo:.4g} to {hi:.4g} {units}'.strip()))
+    return out
+
+
+def dac_flow_lines(hist, history_start, deployment_start):
+    """Notes from the daily DAC flow checks: how many, and the days over the 12 h / 24 h thresholds (worst one)."""
+    if history_start is None:
+        return ['DAC flow: no daily check history found.']
+    if hist.empty:
+        return [f'DAC flow: no daily checks for this deployment (the daily check started {history_start:%Y-%m-%d}).']
+    first, last = hist['run'].iloc[0], hist['run'].iloc[-1]
+    line = f'DAC flow: {len(hist)} daily checks, {first:%Y-%m-%d} to {last:%Y-%m-%d}'
+    if deployment_start is not None and deployment_start < history_start:
+        line += f' (the daily check started {history_start:%Y-%m-%d}, after this deployment began)'
+    lines = [line + '.']
+    for col, label, _ in DAC_SERIES:
+        over = hist[hist[col] > WATCH_H]
+        if over.empty:
+            lines.append(f'    {label}: never over {WATCH_H} h')
+            continue
+        worst = over.loc[over[col].idxmax()]
+        n = len(over)
+        lines.append(f'    {label}: over {WATCH_H} h on {n} day{"s" if n != 1 else ""} '
+                     f'({int((over[col] > INVESTIGATE_H).sum())} over {INVESTIGATE_H} h); worst {_dur(worst[col])} '
+                     f'on {worst["run"]:%Y-%m-%d}')
+    return lines
+
+
+def notes_lines(hist, history_start, deployment_start, ptimes, ranges):
+    """The automatic lines at the top of the Deployment Notes box."""
+    lines = dac_flow_lines(hist, history_start, deployment_start)
+    if len(ptimes) > 1:
+        dg = gaps(ptimes, WATCH_H)
+        if dg.empty:
+            lines.append(f'Data gaps: none over {WATCH_H} h between science profiles.')
+        else:
+            lines.append(f'Data gaps: {len(dg)} over {WATCH_H} h between science profiles.')
+            for _, g in dg.sort_values('hours', ascending=False).head(MAX_LISTED).iterrows():
+                lines.append(f'    {_span(g["start"], g["end"])} UTC: {_dur(g["hours"])}')
+            if len(dg) > MAX_LISTED:
+                lines.append(f'    ... and {len(dg) - MAX_LISTED} shorter ones')
+    if ranges:
+        lines.append('Ranges (ERDDAP actual_range): ' + '; '.join(f'{t} {txt}' for t, txt in ranges))
+    return lines
+
+
 def whale_map(ax, trk, det):
     """All species on one map: track in grey, detected = filled, possibly detected = open. Each species/occurrence
     group is drawn in order of its number of detections - most first (bottom), fewest last (top) - so rare
@@ -359,39 +500,7 @@ def whale_legend(fig, x, y, det, handles):
 # Page
 # ---------------------------------------------------------------------------------------------------------------------
 
-LINK = '#1a5fb4'
-X0, X1 = 0.06, 0.94          # page text margins (figure fraction)
-
-
-def _write(fig, x, y, text, **kw):
-    """Draw text at (x, y) and return the x where it ends (figure fraction)."""
-    t = fig.text(x, y, text, va='top', **kw)
-    bb = t.get_window_extent(renderer=fig.canvas.get_renderer())
-    return x + bb.width / fig.bbox.width
-
-
-def header_line(fig, y, label, parts, x0=X0, x1=X1, size=9):
-    """'Label: value' between x0 and x1, the value wrapped under itself; parts = [(text, url or None)], drawn in
-    sequence (comma-separated pieces can be links). Returns the y below the line."""
-    x = _write(fig, x0, y, f'{label}: ', fontsize=size, fontweight='bold')
-    xv, line_h = x, 0.0165
-    # word by word so long values wrap; the ', ' between parts is plain text, not part of a link
-    seq = []
-    for i, (text, url) in enumerate(parts):
-        words = text.split(' ')
-        seq += [(w + (' ' if j < len(words) - 1 else ''), url) for j, w in enumerate(words)]
-        if i < len(parts) - 1:
-            seq.append((', ', None))
-    for w, url in seq:
-        t = fig.text(x, y, w, va='top', fontsize=size, color=LINK if url else 'black', url=url)
-        wpx = t.get_window_extent(renderer=fig.canvas.get_renderer()).width / fig.bbox.width
-        if x + wpx > x1 and x > xv:              # wrap onto a new line under the value
-            t.remove()
-            y -= line_h
-            x = xv
-            t = fig.text(x, y, w, va='top', fontsize=size, color=LINK if url else 'black', url=url)
-        x += wpx
-    return y - line_h - 0.003
+X0, X1 = 0.06, 0.94          # page margins (figure fraction) for the whale section image
 
 
 def _trim(img, pad=4):
@@ -405,48 +514,18 @@ def _trim(img, pad=4):
     return img[max(rows.min() - pad, 0):rows.max() + pad + 1, max(cols.min() - pad, 0):cols.max() + pad + 1]
 
 
-def make_pdf(path, header, panels, whale, whale_png=None):
-    """Draw the page and save it as a PDF to path; with whale_png, also save the whale section (map + legend) as an
-    image for the Word version. header: [(label, [(text, url)])]; panels: [(title, png)]; whale: (track, detections)
-    or None."""
+def whale_section_png(whale, png):
+    """The whale section (map + legend) as an image for the Word page: drawn in the bottom part of a letter-size
+    figure and cropped to it. whale: (track, detections)."""
     import cartopy.crs as ccrs
+    from matplotlib.transforms import Bbox
+    trk, det = whale
     fig = plt.figure(figsize=(8.5, 11))
-    # Header in two columns: the four short lines on the left, the two long ones (PIs, delivered to) in a wider
-    # right column; anything after that, e.g. a whale-data note, runs full width underneath.
-    mid = 0.42
-    yl = yr = 0.97
-    for label, parts in header[:4]:
-        yl = header_line(fig, yl, label, parts, X0, mid - 0.02)
-    for label, parts in header[4:6]:
-        yr = header_line(fig, yr, label, parts, mid, X1)
-    y = min(yl, yr)
-    for label, parts in header[6:]:
-        y = header_line(fig, y, label, parts)
-
-    # ERDDAP panels in a grid under the header. With a whale map: 3 across in the upper half, and the whale map gets
-    # the bottom half on its own with its legend to the right. Without one: 2 across, filling the page.
-    grid_top = y - 0.012
-    ncols = 3 if whale else 2
-    nrows = max(1, -(-len(panels) // ncols))
-    grid_bottom = 0.405 if whale else 0.02
-    grid = fig.add_gridspec(nrows, ncols, left=X0 - 0.03, right=X1 + 0.03, top=grid_top, bottom=grid_bottom,
-                            hspace=0.12, wspace=0.02)
-    for i, (title, png) in enumerate(panels):
-        ax = fig.add_subplot(grid[i // ncols, i % ncols])
-        ax.imshow(_trim(plt.imread(png)))
-        ax.set_title(title, fontsize=9, pad=2)
-        ax.axis('off')
-    if whale:
-        trk, det = whale
-        fig.add_artist(plt.Line2D([X0, X1], [0.392, 0.392], color='#bdbdbd', linewidth=0.6))
-        ax = fig.add_axes([X0, 0.03, 0.60, 0.33], projection=ccrs.Mercator())
-        handles = whale_map(ax, trk, det)
-        ax.set_title('Whale Detections', fontsize=10)
-        whale_legend(fig, X0 + 0.64, 0.37, det, handles)
-    fig.savefig(path, dpi=200)
-    if whale and whale_png:      # the bottom of the page below the divider line, page margins cropped off
-        from matplotlib.transforms import Bbox
-        fig.savefig(whale_png, dpi=200, bbox_inches=Bbox.from_extents((X0 - 0.03) * 8.5, 0, X1 * 8.5, 0.385 * 11))
+    ax = fig.add_axes([X0, 0.03, 0.60, 0.33], projection=ccrs.Mercator())
+    handles = whale_map(ax, trk, det)
+    ax.set_title('Whale Detections', fontsize=10)
+    whale_legend(fig, X0 + 0.64, 0.37, det, handles)
+    fig.savefig(png, dpi=200, bbox_inches=Bbox.from_extents((X0 - 0.03) * 8.5, 0, X1 * 8.5, 0.385 * 11))
     plt.close(fig)
 
 
@@ -473,9 +552,10 @@ def _docx_link(paragraph, text, url):
     paragraph._p.append(link)
 
 
-def make_docx(path, header, panels, whale_png, img_dir):
-    """Word version of the page, one page: the header as editable text in two columns (with links), the ERDDAP
-    plots in a table, the whale section (map + legend) as one image, and an empty Deployment Notes box to type in."""
+def make_docx(path, header, panels, whale_png, img_dir, notes_auto):
+    """The one-page Word summary: the header as editable text in two columns (with links), the plots in a table,
+    the whale section (map + legend) as one image, and a Deployment Notes box starting with notes_auto (lines) and
+    room to type below."""
     from docx import Document
     from docx.enum.table import WD_ROW_HEIGHT_RULE
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -544,6 +624,13 @@ def make_docx(path, header, panels, whale_png, img_dir):
     notes.style = 'Table Grid'
     notes.rows[0].height = Inches(1.0)
     notes.rows[0].height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+    cell = notes.cell(0, 0)
+    for k, line in enumerate(notes_auto):
+        p = tight(cell.paragraphs[0] if k == 0 else cell.add_paragraph())
+        run = p.add_run(line)
+        run.font.size = Pt(8.5)
+    if notes_auto:
+        tight(cell.add_paragraph())          # an empty line under the automatic notes, to type in
     # Word always ends a document with an empty line after a table; make it 1 pt so it doesn't spill onto page 2
     from docx.enum.text import WD_LINE_SPACING
     end = tight(doc.add_paragraph())
@@ -600,34 +687,49 @@ def main(args):
         logging.info(f'{len(det)} whale detections from {page}')
         whale = (track(dataset_id), det)
 
-    # the ERDDAP images are only needed to build the page - downloaded to a temporary folder, removed afterwards
-    # one subfolder per project (created if it doesn't exist yet)
+    try:
+        import docx  # noqa: F401  (the Word file is the only output)
+    except ImportError:
+        logging.error('python-docx is not installed: conda install -c conda-forge python-docx')
+        return 1
+
+    # notes: the daily DAC flow checks (their history file), gaps between science profiles (ERDDAP), plotted
+    # variable ranges
+    start_utc = start.tz_localize('UTC') if start is not None else None
+    end_utc = end.tz_localize('UTC') if end is not None else None
+    hist, history_start = dac_flow_history(dep, args.dac_history, end_utc)
+    ptimes = profile_times(dataset_id)
+
+    # one subfolder per project (created if it doesn't exist yet); the images are only needed to build the page,
+    # so they go in a temporary folder that is removed afterwards
     out_dir = os.path.join(args.outputdir, project_folder(project))
     os.makedirs(out_dir, exist_ok=True)
-    pdf = os.path.join(out_dir, f'{dep}_summary.pdf')
-    docx_path = pdf.replace('.pdf', '.docx')
+    docx_path = os.path.join(out_dir, f'{dep}_summary.docx')
     with tempfile.TemporaryDirectory() as img_dir:
         panels = erddap_images(dataset_id, info, img_dir)
-        whale_png = os.path.join(img_dir, 'whale.png') if whale else None
-        make_pdf(pdf, header, panels, whale, whale_png)
-        print(pdf)
-        if not args.no_docx:
-            try:
-                make_docx(docx_path, header, panels, whale_png, img_dir)
-                print(docx_path)
-            except ImportError:      # the PDF is the main product - don't fail the run over the Word copy
-                logging.warning('python-docx is not installed - no Word version made '
-                                '(conda install -c conda-forge python-docx)')
+        notes_auto = notes_lines(hist, history_start, start_utc, ptimes,
+                                 variable_ranges(info, {t for t, _ in panels}))
+        if not hist.empty:
+            png = os.path.join(img_dir, 'dac_flow.png')
+            dac_flow_plot(hist, png)
+            panels.append(('Daily DAC Flow Check', png))
+        whale_png = None
+        if whale:
+            whale_png = os.path.join(img_dir, 'whale.png')
+            whale_section_png(whale, whale_png)
+        make_docx(docx_path, header, panels, whale_png, img_dir, notes_auto)
+    print(docx_path)
     return 0
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('deployment', help='deployment name, e.g. ru43-20261111T1711')
+    p.add_argument('--dac-history', default=DAC_HISTORY,
+                   help='the daily DAC flow check history (dac_flow_history.csv). Default: next to this script')
     p.add_argument('-o', '--outputdir', default='glider_deployment_summary',
-                   help='folder for the PDF and Word versions (<project>/<deployment>_summary.pdf / .docx, one '
-                        'subfolder per project); created if needed. Default: glider_deployment_summary')
-    p.add_argument('--no-docx', action='store_true', help='make the PDF only, no Word version')
+                   help='folder for the Word summary (<project>/<deployment>_summary.docx, one subfolder per '
+                        'project); created if needed. Default: glider_deployment_summary')
     p.add_argument('--pis', default=None,
                    help='PI names to show, e.g. "Name One, Name Two" - for when the dataset metadata has no '
                         'Principal Investigator contributor_role (otherwise taken from contributor_name/role)')
